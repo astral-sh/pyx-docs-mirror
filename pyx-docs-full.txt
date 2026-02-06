@@ -1,0 +1,2078 @@
+# Authentication
+Source: https://docs.pyx.dev/authentication
+
+
+
+## Authenticating the uv client
+
+pyx is supported as a first-class package registry in the uv client as of uv
+v0.8.15.
+
+You can [install uv](https://docs.astral.sh/uv/getting-started/installation)
+with our standalone installers, or with your package manager of choice:
+
+```shell theme={null}
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Once installed, you can authenticate the uv client with:
+
+```shell theme={null}
+uv auth login pyx.dev
+```
+
+This will open a browser window to authenticate via the pyx dashboard. By
+default, uv supports OAuth-based authentication via GitHub and Google. For SSO
+support, [get in touch](/contact).
+
+<Note>
+  If you're running in a headless environment, e.g., when SSH'd into a remote
+  server, you'll be prompted to open a browser window to authenticate.
+</Note>
+
+uv also supports API key-based authentication. You can create API keys in the
+[pyx dashboard](https://app.pyx.dev) and authenticate the client by setting the
+`PYX_API_KEY` environment variable:
+
+```shell theme={null}
+export PYX_API_KEY=sk-pyx-...
+```
+
+To verify that you've authenticated successfully, you can install a package from
+the pyx PyPI mirror with:
+
+```shell theme={null}
+uv pip install ruff --default-index https://api.pyx.dev/simple/pypi
+```
+
+You can un-authenticate the uv client with:
+
+```shell theme={null}
+uv auth logout pyx.dev
+```
+
+Logging out will invalidate the refresh token on the server and remove the
+cached credentials from the machine.
+
+## Trusted Access
+
+<Note>
+  Trusted Access is currently in preview. If you're interested in using Trusted
+  Access for your CI/CD systems, please [get in touch](/contact).
+</Note>
+
+**Trusted Access** is an authentication method that uses
+[OpenID Connect](https://openid.net/connect/) to allow CI/CD systems to read
+from pyx without needing to manage long-lived API tokens. It's like
+[Trusted Publishing](/publishing#trusted-publishing), but for read instead of
+write access.
+
+### Supported providers
+
+pyx supports three Trusted Access providers:
+
+* [GitHub Actions](https://github.com/features/actions)
+* [GitLab CI/CD](https://docs.gitlab.com/ee/ci/)
+* [Generic OIDC IdPs](https://openid.net/connect/)
+
+<Note>
+  At the moment, support for GitHub Actions and GitLab CI/CD as Trusted Access
+  parties is limited to their hosted offerings, i.e. `github.com` and
+  `gitlab.com`. Self-hosted instances may be used via the "generic" provider
+  option.
+</Note>
+
+### Enrolling a Trusted Accessor
+
+You can enroll a Trusted Accessor against one or more of your team's views
+(granting read access to the packages in those views) in the
+[pyx dashboard](https://app.pyx.dev) under
+[Team > Trusted Access](https://app.pyx.dev/team/access).
+
+<Note>Only team administrators can enroll Trusted Accessors.</Note>
+
+To add a Trusted Accessor, click the "Create Accessor" button and select the
+views to which the accessor should have read access. Then, select the provider
+you want to use and complete the steps for that provider.
+
+<Tabs>
+  <Tab title="GitHub Actions" icon="github">
+    A GitHub Actions Trusted Accessor has one mandatory component:
+
+    * The **Repository pattern** specifies which repositories can use this
+      accessor. This pattern uses a restricted subset of the [fnmatch](https://docs.python.org/3/library/fnmatch.html)
+      syntax.
+
+      For example, `acme/example` would allow only the `acme/example` repository to use
+      this accessor, while `acme/*` would allow any repository under the `acme`
+      organization on GitHub.
+
+    In addition, there are optional constraints you can add to your accessor:
+
+    * The **Subject pattern** is an *optional* [fnmatch](https://docs.python.org/3/library/fnmatch.html)
+      pattern that constrains the OIDC subject claim (`sub`) in the token
+      presented by GitHub Actions.
+      See GitHub's [example subject claims](https://docs.github.com/en/actions/reference/security/oidc#example-subject-claims)
+      for details.
+  </Tab>
+
+  <Tab title="GitLab CI/CD" icon="gitlab">
+    A GitLab CI/CD Trusted Accessor has one mandatory component:
+
+    * The **Project pattern** specifies which projects can use this accessor.
+      This pattern uses a restricted subset of [fnmatch](https://docs.python.org/3/library/fnmatch.html)
+      syntax.
+
+      For example, `acme/example` would allow only the `acme/example` project to use
+      this accessor, while `acme/*` would allow any project under the `acme`
+      group on GitLab.
+
+    In addition, there are optional constraints you can add to your accessor:
+
+    * The **Subject pattern** is an *optional* [fnmatch](https://docs.python.org/3/library/fnmatch.html)
+      pattern that constrains the OIDC subject claim (`sub`) in the token
+      presented by GitLab CI/CD.
+      See GitLab's [example subject claims](https://docs.gitlab.com/ee/ci/openid_connect_provider/#example-subject-claims)
+      for details.
+  </Tab>
+
+  <Tab title="Generic OIDC IdP" icon="lock">
+    A Generic OIDC Trusted Accessor has two mandatory components:
+
+    * The **Issuer URL** is the URL of the OIDC provider that will be used to
+      authenticate to pyx. This must exactly match the `iss` claim in any OIDC
+      tokens presented to pyx.
+
+      <Note>
+        The Issuer URL must use HTTPS, and pyx must be able to perform
+        OpenID Connect discovery on its domain. For example, for an Issuer
+        URL of `https://acme.example.com`, pyx will attempt to fetch
+        `https://acme.example.com/.well-known/openid-configuration`.
+      </Note>
+
+    * The **Subject pattern** is a [fnmatch](https://docs.python.org/3/library/fnmatch.html)
+      pattern that constrains the OIDC subject claim (`sub`) in the token
+      presented to pyx.
+
+      This pattern is mandatory for "generic" accessors, as there are no
+      other mandatory, specific claims to constrain.
+  </Tab>
+</Tabs>
+
+### Using a Trusted Accessor
+
+Once you've enrolled a Trusted Accessor, you can use it to obtain short-lived
+read tokens for accessing pyx from your CI/CD.
+
+<Note>
+  A future version of uv will automatically perform the flow below. Until then,
+  beta users of Trusted Access must explicitly perform these exchange steps.
+</Note>
+
+<Steps>
+  <Step title="Obtain an OIDC token from your CI/CD provider">
+    Obtain an OIDC token with audience `pyx:trusted-access` from your CI/CD provider.
+
+    Every CI/CD provider has a different method for obtaining an OIDC token;
+    refer to your provider's documentation for detail. For example:
+
+    * [GitHub Actions: Methods for requesting the OIDC token](https://docs.github.com/en/actions/reference/security/oidc#methods-for-requesting-the-oidc-token)
+    * [Buildkite: `buildkite-agent oidc`](https://buildkite.com/docs/agent/v3/cli/reference/oidc)
+    * [GitLab CI/CD: Configure ID tokens in a CI/CD job](https://docs.gitlab.com/ci/secrets/id_token_authentication/#configure-id-tokens-in-a-cicd-job)
+
+    You can use the [id](https://pypi.org/p/id) package to automate this for many
+    providers:
+
+    ```shell theme={null}
+    uvx --from=id python -m id "pyx:trusted-access"
+    ```
+
+    <Tip>
+      If your CI/CD provider supports secret masking, we recommend
+      enabling it for the OIDC token to avoid leaking it in logs.
+
+      For example, for GitHub Actions:
+
+      ```shell theme={null}
+      echo "::add-mask::${oidc_token}"
+      ```
+    </Tip>
+  </Step>
+
+  <Step title="Exchange the OIDC token for a pyx access token">
+    Once you have the OIDC token from your CI/CD provider, exchange it
+    for a pyx access token:
+
+    ```shell theme={null}
+    oidc_token="..." # Step 1
+
+    # 'acme' is your workspace on pyx
+    resp=$(
+      curl --silent -X POST \
+        "https://api.pyx.dev/v1/trusted-access/acme/mint-token" \
+        -d "{\"token\": \"${oidc_token}\"}"
+    )
+    auth_token=$(jq -r '.token' <<< "${resp}")
+    ```
+  </Step>
+
+  <Step title="Read from pyx">
+    Finally, use the obtained pyx access token to read
+    from the views you've enrolled the accessor against. For example:
+
+    ```shell theme={null}
+    PYX_AUTH_TOKEN="${auth_token}" uv sync
+    ```
+  </Step>
+</Steps>
+
+The example below shows how you can use Trusted Access from GitHub Actions:
+
+```yaml ci.yml icon="square-code" theme={null}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # Required to request OIDC tokens
+      contents: read # Required to checkout code (in private repos)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Trusted Access exchange
+        id: trusted-access
+        run: |
+          oidc_token=$(curl -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=pyx:trusted-access")
+          echo "::add-mask::${oidc_token}"
+
+          resp=$(
+            curl --silent -X POST \
+              "https://api.pyx.dev/v1/trusted-access/acme/mint-token" \
+              -d "{\"token\": \"${oidc_token}\"}"
+          )
+          auth_token=$(jq -r '.token' <<< "${resp}")
+          echo "::add-mask::${auth_token}"
+          echo "auth_token=${auth_token}" >> "${GITHUB_OUTPUT}"
+      - name: Install uv
+        uses: astral-sh/setup-uv@61cb8a9741eeb8a550a1b8544337180c0fc8476b # v7.2.0
+      # NOTE: This assumes you're using pyx as your default index in uv.
+      # You should also change it to reflect your actual test steps.
+      - name: Run tests
+        run: uv run --dev pytest
+        env:
+          PYX_AUTH_TOKEN: ${{ steps.trusted-access.outputs.auth_token }}
+```
+
+## Authenticating external tools
+
+pyx uses JWT-based authentication. When authenticating via the `uv auth login`
+command, uv will store a JWT token on your machine, alongside a refresh token.
+When making API requests, uv will include the JWT token in the `Authorization`
+header. If the JWT token is expired, uv will automatically refresh it using the
+refresh token. When authenticating via `PYX_API_KEY`, uv will perform a similar
+process, but without the need for a refresh token.
+
+If necessary, you can use `uv auth token pyx.dev` to generate a JWT token for
+use with the pyx API:
+
+```shell theme={null}
+❯ uv auth token pyx.dev
+eyJhbGciOiJIU...
+```
+
+This will print a JWT token (with a 1-hour expiry) that you can use to
+authenticate external tools. For example, you can use the token to view the
+package metadata for `ruff` with:
+
+```shell theme={null}
+curl -H "Authorization: Bearer $(uv auth token pyx.dev)" https://api.pyx.dev/simple/pypi/ruff
+```
+
+For compatibility, pyx also supports HTTP Basic authentication by setting the
+username to `__token__` and the password to the JWT token, e.g.:
+
+```shell theme={null}
+curl -u __token__:$(uv auth token pyx.dev) https://api.pyx.dev/simple/pypi/ruff
+```
+
+In rare cases, it may also be useful to authenticate uv itself with a
+short-lived JWT rather than an API key by setting the `PYX_AUTH_TOKEN`
+environment variable:
+
+```shell theme={null}
+export PYX_AUTH_TOKEN=$(uv auth token pyx.dev)
+```
+
+## Authenticating with Docker
+
+In Docker builds, we recommend using Docker's built-in support for
+[build secrets](https://docs.docker.com/build/building/secrets/).
+
+When invoking `docker buildx build`, you can pass an API key as a build secret.
+For example, assuming that your API key is stored in the `PYX_API_KEY`
+environment variable, you can pass it as a build secret with:
+
+```shell theme={null}
+docker buildx build --secret id=pyx_api_key,env=PYX_API_KEY
+```
+
+In the Dockerfile, you can then reference the `pyx_api_key` build secret as
+follows:
+
+```dockerfile theme={null}
+RUN --mount=type=secret,id=pyx_api_key,env=PYX_API_KEY \
+    --mount=type=cache,target=/root/.cache/uv \
+    uv sync
+```
+
+To authenticate a Docker build without an API key (i.e., from a logged-in uv
+client), you can generate an access token with `uv auth token pyx.dev` and pass
+it to Docker as a build secret:
+
+```shell theme={null}
+PYX_AUTH_TOKEN=$(uv auth token pyx.dev) && \
+    docker buildx build --secret id=pyx_auth_token,env=PYX_AUTH_TOKEN
+```
+
+In the Dockerfile, you can then reference the `pyx_auth_token` build secret as
+follows:
+
+```dockerfile theme={null}
+RUN --mount=type=secret,id=pyx_auth_token,env=PYX_AUTH_TOKEN \
+    --mount=type=cache,target=/root/.cache/uv \
+    uv sync
+```
+
+<Note>
+  Build secrets do not persist across builds, and do not invalidate layer
+  caches. As such, re-running a Docker build with a regenerated access token
+  will retain the cached layers from the previous build.
+</Note>
+
+If you use Docker's `docker/build-push-action` GitHub Action, you can pass the
+API key as a build secret to the action directly:
+
+```yaml ci.yml icon="square-code" theme={null}
+- name: Build and Push
+  uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+  with:
+    secrets: |
+      pyx_api_key=${{ secrets.PYX_API_KEY }}
+    context: .
+    file: Dockerfile
+    push: true
+    tags: ...
+```
+
+## Authenticating with Bazel
+
+Bazel versions 7 and newer allow using a custom
+[credential helper](https://github.com/bazelbuild/proposals/blob/main/designs/2022-06-07-bazel-credential-helpers.md)
+to inject credentials into remote file requests in a secure way without
+affecting caching. uv v0.9.16 and newer has built-in support for this protocol.
+
+Once [uv is logged in to pyx](#authenticating-the-uv-client), you can use the
+following `.bazelrc` to enable the credential helper for all pyx urls:
+
+```bazelrc title=".bazelrc" icon="file" theme={null}
+common --credential_helper=*.astralhosted.com=%workspace%/bazel/uv-auth-helper
+common --credential-helper=*.pyx.dev=%workspace%/bazel/uv-auth-helper
+```
+
+Where `bazel/uv-auth-helper` is a script that invokes `uv auth helper` with the
+right arguments:
+
+```shell title="bazel/uv-auth-helper" icon="square-code" theme={null}
+#!/usr/bin/env bash
+exec uv auth helper --protocol=bazel "$@"
+```
+
+## Authenticating with Dependabot
+
+pyx can be configured as a private registry in GitHub's
+[Dependabot](https://docs.github.com/en/code-security/dependabot), allowing
+Dependabot to update dependencies from pyx.
+
+To configure Dependabot to use pyx, add the following to your
+`.github/dependabot.yml`:
+
+```yaml dependabot.yml icon="file" theme={null}
+version: 2
+updates:
+  - package-ecosystem: "uv"
+    directory: "/"
+    registries:
+      - pyx
+      - files
+    schedule:
+      interval: "weekly"
+registries:
+  files:
+    type: python-index
+    url: "https://files.astralhosted.com"
+    username: __token__
+    password: ${{ secrets.PYX_API_KEY }}
+
+  pyx:
+    type: python-index
+    url: "https://api.pyx.dev/simple/acme/main"
+    username: __token__
+    password: ${{ secrets.PYX_API_KEY }}
+```
+
+Replace `acme/main` with the appropriate pyx index for your organization (e.g.,
+`public/pypi`, `astral-sh/cu126`, or your organization's private index).
+
+<Note>
+  Both the `pyx` and `files` registries must be included. The `pyx` registry
+  serves the package index, while the `files` registry serves the package files
+  from the CDN.
+</Note>
+
+Then, add your pyx API key as a repository secret named `PYX_API_KEY` in your
+GitHub repository settings under **Settings > Secrets and variables >
+Dependabot**.
+
+## Authenticating with Artifactory
+
+pyx can be configured as an upstream (remote) repository in JFrog Artifactory,
+allowing Artifactory to proxy requests to pyx.
+
+To configure pyx as a remote repository in Artifactory, first create a read-only
+API key in the [pyx dashboard](https://app.pyx.dev) (`pyx-sk-...`), then create
+a PyPI-compatible remote repository with the following settings.
+
+In the **Basic** tab:
+
+| Setting                        |                            Value |
+| :----------------------------- | -------------------------------: |
+| URL                            | `https://files.astralhosted.com` |
+| User Name                      |                      `__token__` |
+| Password / Access Token        |                     `pyx-sk-...` |
+| Enable Token Authentication    |                                ✅ |
+| Registry URL                   |            `https://api.pyx.dev` |
+| Registry Index Location Suffix |               `simple/acme/main` |
+
+To ensure that Artifactory can access both the API (`api.pyx.dev`) and the CDN
+(`files.astralhosted.com`), set the following options in the **Advanced** tab:
+
+| Setting                     | Value |
+| :-------------------------- | ----: |
+| Lenient Host Authentication |     ✅ |
+| Bypass HEAD Requests        |     ✅ |
+
+The remaining settings can be left at their default values.
+
+<Note>
+  If you're configuring a pyx [View](/views) as an upstream, set the URL to
+  `https://views.astralhosted.com` instead of `https://files.astralhosted.com`.
+  When using [static IPs](/static-ips), use `https://api-static.pyx.dev`,
+  `https://files-static.astralhosted.com`, or
+  `https://views-static.astralhosted.com` accordingly.
+</Note>
+
+## Migrating off the uv alpha
+
+Prior to v0.8.15, pyx support shipped in a separate, pyx-enabled alpha build of
+uv.
+
+If you're migrating off the uv alpha (e.g., v0.8.12-alpha.3), note the following
+changes to the authentication interface:
+
+* `uv auth login` is now `uv auth login pyx.dev`
+* `uv auth logout` is now `uv auth logout pyx.dev`
+* `uv auth token` is now `uv auth token pyx.dev`
+* `UV_API_KEY` is now `PYX_API_KEY` (`UV_API_KEY` will continue to be supported
+  temporarily for backwards-compatibility)
+* `UV_AUTH_TOKEN` is now `PYX_AUTH_TOKEN` (`UV_AUTH_TOKEN` will continue to be
+  supported temporarily for backwards-compatibility)
+
+If you're already logged-in via the alpha build, you should remain logged-in
+when upgrading to uv v0.8.15.
+
+
+# Concepts
+Source: https://docs.pyx.dev/concepts
+
+
+
+pyx organizes users and [packages](#packages) into [teams](#teams),
+[workspaces](#workspaces), [registries](#registries), and [views](#views).
+
+## Teams
+
+A **team** is the highest level of organization in pyx. A team contains one or
+more [workspaces](#workspaces) and is made up of users of various roles.
+
+Most users will belong to a single team corresponding to your organization, but
+you may have multiple teams depending on how your organization is using pyx.
+
+When you log into the [pyx dashboard](https://app.pyx.dev), you'll be
+interacting with a specific team's resources. You can switch between teams at
+log-in time, or by using the team switcher in the top-left corner of the
+dashboard.
+
+## Workspaces
+
+A **workspace** hosts [registries](#registries) and [views](#views). It has a
+name for easy reference. You can have multiple workspaces in a team, which helps
+group related registries and views together under a shared name.
+
+Workspaces are a way to group related registries together. For example, the
+[GPU workspace](https://app.pyx.dev/workspace/astral-sh) contains distinct
+registries for different CUDA, ROCm, and other GPU configurations.
+
+A common use case for workspaces is deployment isolation. For example, your team
+might choose to have separate `development`, `staging`, and `production`
+workspaces.
+
+Beyond the workspaces owned by your team, there are also "global" workspaces to
+which all teams have read access. These include the GPU workspace (`astral-sh`)
+and the PyPI workspace (`public`).
+
+## Registries
+
+A **registry** is a named index of packages. Each registry has a default
+[view](#views) with the same name, which provides read access to the registry's
+packages via the standard
+[Simple Repository APIs](https://packaging.python.org/en/latest/specifications/simple-repository-api/).
+
+By default, every workspace has a default registry named `main`. You can access
+your workspace's default registry through `/simple/acme/main` and publish to it
+using `/v1/upload/acme/main`, where `acme` is your team name.
+
+When [publishing](/publishing) packages, you do so to a specific registry (or to
+the default registry for the workspace).
+
+## Views
+
+<Note>
+  See [Custom views](/views) for additional documentation on creating and using
+  views and view filters.
+</Note>
+
+A **view** is a named combination of [registries](#registries), exposed as a
+single index URL. You can use views to compose multiple registries together into
+a single developer-facing index. Views can also be configured with custom
+filters that restrict their underlying packages.
+
+## Packages
+
+<Tip>
+  Packages are also sometimes referred to as "projects".
+
+  A package on pyx is analogous to a project on PyPI.
+</Tip>
+
+A **package** is a named collection of [releases](#releases), their constituent
+[files](#files), and associated metadata. Package names are unique within a
+given [registry](#registries), and are
+[standardized](https://packaging.python.org/en/latest/specifications/name-normalization/).
+
+Examples of packages include `uv`, `cryptography`, `numpy`, and `urllib3`.
+
+## Releases
+
+A **release** is a specific version of a [package](#packages), identified by a
+standardized
+[version specifier](https://packaging.python.org/en/latest/specifications/version-specifiers/).
+Every release has zero or more associated [files](#files) that can be installed.
+
+When installing dependencies, releases are often selected with version
+constraints, e.g. `cryptography==44` for exactly version 44 of the
+`cryptography` package, or `numpy>=1.25` for any version of `numpy` greater than
+or equal to 1.25.
+
+## Files
+
+<Tip>Files are also sometimes referred to as "distributions".</Tip>
+
+A **file** is a single installable archive for a specific [release](#releases)
+of a [package](#packages).
+
+There are two primary kinds of files:
+
+* Source distributions (sdists): These are `.tar.gz` archives that contain the
+  source code for a package release. They can be installed on any platform,
+  provided that they build successfully when installed.
+* Built distributions (wheels): These are ZIP archives with the `.whl` extension
+  that don't require a build step at install time. Wheels may be
+  platform-specific, and installers like [uv](https://docs.astral.sh/uv/) will
+  fetch the appropriate wheel for the target platform when installing.
+
+In general, installers will prefer wheels over sdists when both are available.
+
+Because wheels can be platform-specific, a single release of a package often has
+multiple wheels associated with it, each targeting a different platform or
+Python version. Conversely, a source distribution is platform-agnostic, so there
+is only one sdist per release.
+
+
+# Contact
+Source: https://docs.pyx.dev/contact
+
+
+
+<Note>
+  Refer to our [status page](https://pyx-status.com) for real-time updates on
+  service availability.
+</Note>
+
+We'd love to hear from you! Whether you have questions, feedback, or need
+assistance, feel free to reach out.
+
+<Columns>
+  <Card title="Email" icon="envelope">
+    Send us an email at [pyx@astral.sh](mailto:pyx@astral.sh).
+  </Card>
+
+  <Card title="Slack" icon="slack">
+    Use your company's dedicated channel in the Astral Slack workspace.
+
+    No channel yet? [Get in touch](mailto:pyx@astral.sh).
+  </Card>
+
+  <Card title="Discord" icon="discord">
+    Join our [Discord server](https://discord.gg/astral-sh).
+  </Card>
+
+  <Card title="Waitlist" icon="https://mintcdn.com/astral/BiNOrWOYLqanFISQ/favicon.svg?fit=max&auto=format&n=BiNOrWOYLqanFISQ&q=85&s=07f10cdb365f59af357261afa294452e">
+    Looking to use pyx? [Join the waitlist](https://astral.sh/pyx) to get
+    started.
+  </Card>
+</Columns>
+
+
+# GPU support
+Source: https://docs.pyx.dev/gpu
+
+
+
+The pyx GPU indexes consist of curated, pre-built wheels for PyTorch,
+[vLLM](https://github.com/vllm-project/vllm),
+[DeepSpeed](https://github.com/deepspeedai/DeepSpeed),
+[Flash Attention](https://github.com/Dao-AILab/flash-attention),
+[SageAttention](https://github.com/thu-ml/SageAttention), and other
+hardware-accelerated libraries.
+
+pyx includes a dedicated Simple API-compatible index for every supported CUDA
+version:
+
+* [https://api.pyx.dev/simple/astral-sh/cu118](https://api.pyx.dev/simple/astral-sh/cu118)
+  (CUDA 11.8)
+* [https://api.pyx.dev/simple/astral-sh/cu121](https://api.pyx.dev/simple/astral-sh/cu121)
+  (CUDA 12.1)
+* [https://api.pyx.dev/simple/astral-sh/cu124](https://api.pyx.dev/simple/astral-sh/cu124)
+  (CUDA 12.4)
+* [https://api.pyx.dev/simple/astral-sh/cu126](https://api.pyx.dev/simple/astral-sh/cu126)
+  (CUDA 12.6)
+* [https://api.pyx.dev/simple/astral-sh/cu128](https://api.pyx.dev/simple/astral-sh/cu128)
+  (CUDA 12.8)
+* [https://api.pyx.dev/simple/astral-sh/cu129](https://api.pyx.dev/simple/astral-sh/cu129)
+  (CUDA 12.9)
+* [https://api.pyx.dev/simple/astral-sh/cu130](https://api.pyx.dev/simple/astral-sh/cu130)
+  (CUDA 13.0)
+
+Once authenticated, you can install, e.g., PyTorch, vLLM, and Flash Attention
+from the pyx GPU indexes with:
+
+```shell theme={null}
+# Use the CUDA 12.6 index.
+uv pip install torch flash-attn vllm --torch-backend cu126
+
+# Infer the latest compatible CUDA version based on your GPU.
+uv pip install torch flash-attn vllm --torch-backend auto
+```
+
+Alternatively, you can specify an index URL directly:
+
+```shell theme={null}
+uv pip install torch flash-attn vllm --index https://api.pyx.dev/simple/astral-sh/cu126
+```
+
+Or, configure the index in your `pyproject.toml`:
+
+```toml pyproject.toml icon="square-code" theme={null}
+[[tool.uv.index]]
+name = "cu126"
+url = "https://api.pyx.dev/simple/astral-sh/cu126"
+```
+
+At present, the GPU indexes include builds for the following packages:
+
+* PyTorch (mirrored directly from the
+  [PyTorch index](https://download.pytorch.org))
+* [vLLM](https://github.com/vllm-project/vllm)
+* [Flash Attention](https://github.com/Dao-AILab/flash-attention)
+* [Flash Attention 3](https://github.com/Dao-AILab/flash-attention)
+* [SageAttention2++](https://github.com/thu-ml/SageAttention)
+* [SageAttention3](https://github.com/thu-ml/SageAttention)
+* [FlashInfer](https://github.com/flashinfer-ai/flashinfer)
+* [DeepSpeed](https://github.com/deepspeedai/DeepSpeed)
+* [DeepGEMM](https://github.com/deepseek-ai/DeepGEMM)
+* [DeepEP](https://github.com/deepseek-ai/DeepEP)
+* [MegaBlocks](https://github.com/databricks/megablocks)
+* [Grouped GEMM](https://github.com/tgale96/grouped_gemm)
+* [NATTEN](https://github.com/SHI-Labs/NATTEN)
+* [PyTorch Scatter](https://github.com/rusty1s/pytorch_scatter)
+* [PyTorch Cluster](https://github.com/rusty1s/pytorch_cluster)
+* [PyTorch Sparse](https://github.com/rusty1s/pytorch_sparse)
+* [torch-spline-conv](https://github.com/rusty1s/pytorch_spline_conv)
+* [pyg-lib](https://github.com/pyg-team/pyg-lib)
+* [Mamba SSM](https://github.com/state-spaces/mamba)
+* [causal-conv1d](https://github.com/Dao-AILab/causal-conv1d)
+* [Apex](https://github.com/NVIDIA/apex)
+* [TransformerEngine](https://github.com/NVIDIA/TransformerEngine)
+* [PyTorch3D](https://github.com/facebookresearch/pytorch3d)
+* [Detectron2](https://github.com/facebookresearch/detectron2)
+* [MMCV](https://github.com/open-mmlab/mmcv)
+* [Adan](https://github.com/sail-sg/Adan)
+* [PyCUDA](https://github.com/inducer/pycuda)
+* [nvMolKit](https://github.com/NVIDIA-Digital-Bio/nvMolKit)
+
+Packages in the GPU index are typically built for Python 3.9 to Python 3.14,
+CUDA 12.4 to CUDA 13.0, and both x86\_64 and ARM64 architectures (barring
+exceptions for packages with more limited Python or CUDA support).
+
+(Missing something? [Let us know](/contact).)
+
+Every wheel in the index is built against a specific version of PyTorch and
+CUDA, then modified to make the metadata available to the dependency resolver.
+As such, installing from, e.g., `https://api.pyx.dev/simple/astral-sh/cu126`
+ensures that uv installs consistent, compatible versions of PyTorch, CUDA, and
+the other GPU-accelerated dependencies.
+
+You can browse the pyx GPU indexes in the [pyx dashboard](https://app.pyx.dev),
+or by querying the Simple API:
+
+```shell theme={null}
+export PYX_TOKEN=$(uv auth token pyx.dev)
+curl https://api.pyx.dev/simple/astral-sh/cu126 --header "Authorization: Bearer $PYX_TOKEN"
+```
+
+You can also visit the Simple API URLs directly in your browser after logging in
+to the [pyx dashboard](https://app.pyx.dev).
+
+## Jetson mirrors
+
+pyx provides mirrors of the [Jetson AI Lab](https://www.jetson-ai-lab.com/)
+package indexes for NVIDIA Jetson devices. These indexes can be enabled upon
+request by [contacting us](/contact).
+
+Once enabled, the following indexes are available:
+
+* [https://api.pyx.dev/simple/jetson-ai-lab/jp6-cu126](https://api.pyx.dev/simple/jetson-ai-lab/jp6-cu126)
+  (JetPack 6, CUDA 12.6)
+* [https://api.pyx.dev/simple/jetson-ai-lab/jp6-cu128](https://api.pyx.dev/simple/jetson-ai-lab/jp6-cu128)
+  (JetPack 6, CUDA 12.8)
+* [https://api.pyx.dev/simple/jetson-ai-lab/jp6-cu129](https://api.pyx.dev/simple/jetson-ai-lab/jp6-cu129)
+  (JetPack 6, CUDA 12.9)
+* [https://api.pyx.dev/simple/jetson-ai-lab/sbsa-cu130](https://api.pyx.dev/simple/jetson-ai-lab/sbsa-cu130)
+  (SBSA, CUDA 13.0)
+
+
+# Introduction
+Source: https://docs.pyx.dev/index
+
+
+
+[pyx](https://app.pyx.dev) is a high-performance, Python-native package registry
+from [Astral](https://astral.sh), the creators of
+[uv](https://github.com/astral-sh/uv).
+
+With pyx, our goal is to dramatically expand the scope of problems we can solve
+by extending beyond the uv client to a vertically-integrated packaging server.
+
+At present, pyx includes:
+
+1. **Private package hosting and distribution.** An extremely fast package
+   index, with hassle-free authentication in the uv client.
+
+2. **PyPI and PyTorch mirrors**, with optimized builds and metadata APIs to make
+   resolution and installation much faster.
+
+3. **Access to curated, GPU-enabled package indexes.** Point uv to pyx and get
+   access to pre-built wheels for [vLLM](https://github.com/vllm-project/vllm),
+   [Flash Attention](https://github.com/Dao-AILab/flash-attention),
+   [DeepSpeed](https://github.com/deepspeedai/DeepSpeed), and more, all with
+   consistent metadata, and all built against consistent versions of PyTorch and
+   CUDA.
+
+4. **A state-of-the-art query language.** Create customized index URLs to filter
+   PyPI and other package sources by package name, version, popularity, age,
+   vulnerabilities, and more. Encode your own compliance rules and ensure
+   reproducible builds.
+
+5. **Support for modern Python packaging standards,** including trusted
+   publishing, attestations, project status markers, and more. By focusing
+   exclusively on Python, pyx delivers best-in-class support for cutting-edge
+   standards.
+
+With pyx, Python packaging should be simpler, faster, and more secure, whether
+you're publishing your own private packages or installing from public indexes
+like PyPI.
+
+pyx is typically leveraged as a backend to
+[uv](https://github.com/astral-sh/uv), but is also compatible with other
+packaging tools, like [pip](https://pip.pypa.io/en/stable/).
+
+Visit the [pyx dashboard](https://app.pyx.dev/) to browse available packages,
+manage permissions, provision API keys, and more.
+
+
+# Installation
+Source: https://docs.pyx.dev/installation
+
+
+
+pyx is typically leveraged as a backend to
+[uv](https://github.com/astral-sh/uv), and is supported as a first-class package
+registry in the uv client as of uv v0.8.15.
+
+You can [install uv](https://docs.astral.sh/uv/getting-started/installation)
+with our standalone installers, or with your package manager of choice:
+
+```shell theme={null}
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Once installed, you can authenticate the uv client with:
+
+```shell theme={null}
+uv auth login pyx.dev
+```
+
+See [Authentication](./authentication) for more.
+
+
+# Installing packages
+Source: https://docs.pyx.dev/installing
+
+
+
+Once [authenticated](./authentication), you can install from pyx by configuring
+an index URL.
+
+For example, to install FastAPI from the PyPI proxy, run:
+
+```shell theme={null}
+uv pip install fastapi --index https://api.pyx.dev/simple/pypi
+```
+
+Or, configure the index in your `pyproject.toml`:
+
+```toml pyproject.toml icon="file" theme={null}
+[[tool.uv.index]]
+name = "pypi"
+url = "https://api.pyx.dev/simple/pypi"
+```
+
+Similarly, to use the CUDA 12.6-enabled index, use the corresponding index URL:
+
+```toml pyproject.toml icon="file" theme={null}
+[[tool.uv.index]]
+name = "cu126"
+url = "https://api.pyx.dev/simple/astral-sh/cu126"
+```
+
+By default, users have access to the following indexes:
+
+* `public/pypi`
+* `astral-sh/cpu`
+* `astral-sh/cu130`
+* `astral-sh/cu129`
+* `astral-sh/cu128`
+* `astral-sh/cu126`
+* `astral-sh/cu124`
+* `astral-sh/cu121`
+* `astral-sh/cu118`
+* `astral-sh/rocm6.4`
+* `astral-sh/rocm6.3`
+* `astral-sh/rocm6.2.4`
+* `astral-sh/rocm6.2`
+* `astral-sh/rocm6.1`
+* `astral-sh/rocm6.0`
+* `astral-sh/xpu`
+
+Along with an internal index for your team's packages (e.g., `acme/main`).
+
+## pip support
+
+pyx supports installing packages with non-uv clients, like
+[pip](https://pip.pypa.io/en/stable/).
+
+To use pyx with `pip`, we recommend installing the
+[`pyx-keyring`](https://pypi.org/project/pyx-keyring/) package, which leverages
+pip's
+[keyring support](https://pip.pypa.io/en/stable/topics/authentication/#keyring-support)
+to authenticate requests to pyx.
+
+Specifically, to authenticate pip, install the `pyx-keyring` package into the
+virtual environment, then set pip's index URL to the appropriate pyx index:
+
+```shell theme={null}
+# Create a virtual environment.
+python -m venv .venv
+source .venv/bin/activate
+
+# Install keyring and the pyx-keyring plugin.
+pip install keyring pyx-keyring
+
+# Install from pyx.
+pip install fastapi --index-url https://api.pyx.dev/simple/pypi
+```
+
+`pyx-keyring` will authenticate requests via the `PYX_API_KEY` or
+`PYX_AUTH_TOKEN` environment variables, if set; otherwise, it will use the `uv`
+client to authenticate by invoking `uv auth token pyx.dev`.
+
+<Note>
+  If you're using pip in a headless context (e.g., a Databricks notebook), you'll
+  need to set pip's `keyring-provider` to `import` explicitly, as the default provider (`auto`)
+  will disable keyring in these settings.
+
+  You can configure pip to use the `import` provider by passing
+  `--keyring-provider=import` to the `pip install` command, setting the
+  `PIP_KEYRING_PROVIDER=import` environment variable, or running
+  `pip config set --global global.keyring-provider import`.
+</Note>
+
+## Poetry support
+
+pyx supports installing packages with [Poetry](https://python-poetry.org/).
+
+To use pyx with Poetry, configure pyx as a package source in your
+`pyproject.toml`. Since pyx serves files from a separate CDN, you'll need to
+configure both the API and the CDN as sources:
+
+```toml pyproject.toml icon="file" theme={null}
+[[tool.poetry.source]]
+name = "pyx"
+url = "https://api.pyx.dev/simple/public/pypi"
+priority = "primary"
+
+[[tool.poetry.source]]
+name = "astralhosted"
+url = "https://files.astralhosted.com"
+priority = "explicit"
+```
+
+Then, authenticate Poetry against both sources:
+
+```shell theme={null}
+poetry config http-basic.pyx __token__ $(uv auth token pyx.dev)
+poetry config http-basic.astralhosted __token__ $(uv auth token pyx.dev)
+```
+
+From there, `poetry install` will install packages from pyx.
+
+
+# Managing Packages
+Source: https://docs.pyx.dev/managing-packages
+
+
+
+After [publishing](/publishing) packages on pyx, you may want to perform various
+management tasks. All management tasks can be performed via the
+[pyx dashboard](https://app.pyx.dev).
+
+See the [concepts](/concepts) documentation for more information about the
+difference between [files](./concepts#files), [releases](./concepts#releases),
+and [packages](./concepts#packages).
+
+## Deleting files
+
+<Warning>
+  Deleting files is a permanent action and cannot be undone.
+
+  Projects that depend on a deleted file will fail to resolve and install.
+</Warning>
+
+<Steps>
+  <Step>Navigate to the project in the pyx dashboard.</Step>
+  <Step>Select the "Files" tab.</Step>
+  <Step>Locate the file you wish to delete.</Step>
+
+  <Step>
+    Click the options menu (<Icon icon="ellipsis" />) next to the file and click
+    "Delete file."
+  </Step>
+
+  <Step>Follow the prompts to confirm the deletion.</Step>
+</Steps>
+
+## Deleting releases
+
+<Warning>
+  Deleting a release is a permanent action and cannot be undone. When you
+  delete a release, all files associated with that release are also deleted.
+
+  Projects that depend on a deleted release will fail to resolve and install.
+</Warning>
+
+<Steps>
+  <Step>Navigate to the project in the pyx dashboard.</Step>
+  <Step>Select the "Releases" tab.</Step>
+  <Step>Locate the release you wish to delete.</Step>
+
+  <Step>
+    Click the options menu (<Icon icon="ellipsis" />) next to the release and
+    click "Delete release."
+  </Step>
+
+  <Step>Follow the prompts to confirm the deletion.</Step>
+</Steps>
+
+## Deleting packages
+
+<Warning>
+  Deleting a package is a permanent action and cannot be undone. When you delete
+  a package, all releases and files associated with that package are also deleted.
+
+  Projects that depend on a deleted package will fail to resolve and install.
+</Warning>
+
+<Steps>
+  <Step>Navigate to the project in the pyx dashboard.</Step>
+  <Step>Select the "Settings" tab.</Step>
+
+  <Step>
+    Scroll to the bottom of the settings page and click the "Delete package"
+    button.
+  </Step>
+
+  <Step>Follow the prompts to confirm the deletion.</Step>
+</Steps>
+
+## Changing a package's status
+
+pyx supports the
+[project status markers](https://packaging.python.org/en/latest/specifications/project-status-markers/)
+standard for communicating the status of a package to downstream users.
+
+<Tip>
+  A package's status is **not** permanent and can be updated at any time.
+</Tip>
+
+<Warning>
+  Changing a package's status can affect its installability as well as your
+  team's ability to upload new releases. See the explanation of each status in
+  the standard above for details.
+</Warning>
+
+<Steps>
+  <Step>Navigate to the project in the pyx dashboard.</Step>
+  <Step>Select the "Settings" tab.</Step>
+
+  <Step>
+    In the "Package status" section, click the "Update status" button.
+  </Step>
+
+  <Step>
+    Select the desired status from the dropdown menu and add an optional reason
+    for the status change.
+  </Step>
+</Steps>
+
+After you update a package's status, the new status will be reflected in the
+package's index metadata and on the pyx dashboard.
+
+
+# Mirroring vs. proxying
+Source: https://docs.pyx.dev/mirroring
+
+
+
+pyx includes two modes for serving packages from public sources, like PyPI and
+the PyTorch index: mirroring and proxying.
+
+You can enable or disable the mirror in the
+[Settings tab](https://app.pyx.dev/team/settings).
+
+## Mirroring
+
+When the mirror is enabled, pyx will serve packages from its own CDN,
+replicating packages from PyPI (or another public index) continuously and in
+real-time, and serving them from the same infrastructure as is used for private
+package delivery.
+
+Concretely, when the mirror is enabled, PyPI packages will be served from
+`https://files.astralhosted.com`, rather than `https://files.pythonhosted.org`.
+
+<Note>
+  When using [static IPs](/static-ips), files will be served from
+  `https://files-static.astralhosted.com`.
+</Note>
+
+## Proxying
+
+When the proxy is enabled, pyx will serve packages from the public source
+directly, without any additional replication or caching.
+
+Concretely, when the proxy is enabled, PyPI packages will be served from
+`https://files.pythonhosted.org`, rather than `https://files.astralhosted.com`.
+
+<Note>
+  When using [static IPs](/static-ips), public packages will still be served
+  from the public source directly, and not pyx's static IPs.
+</Note>
+
+## Choosing a delivery mode
+
+When the mirror is enabled, pyx can serve its own optimized artifacts to the uv
+client, enabling faster installation times. For example, the PyTorch wheels
+served by the mirror are up to 40% smaller than those served by
+`https://download.pytorch.org`.
+
+Enabling the mirror also reduces your points of failure, as all downloads are
+served from pyx's infrastructure, creating resilience against outages at the
+public source. Downloads through the mirror will also be tracked in the pyx
+dashboard, enabling monitoring of package download counts and other team-wide
+analytics.
+
+Importantly, though, downloads through the mirror count towards your team's
+bandwidth usage, while downloads from the proxy do not. As such, the proxy can
+be a better choice for teams looking to minimize bandwidth usage and focus their
+pyx usage on private package hosting.
+
+Regardless of which mode is enabled, the pyx API endpoints remain unchanged
+(e.g., `https://api.pyx.dev/simple/pypi` for PyPI, or
+`https://api.pyx.dev/simple/acme/main` for your team's private index); custom
+views are also supported in both modes.
+
+## Toggling delivery modes
+
+You can enable or disable the mirror in the
+[Settings tab](https://app.pyx.dev/team/settings).
+
+After enabling or disabling the mirror, refresh your access token
+(`uv auth token pyx.dev`) in the uv client for the changes to take immediate
+effect, and refresh your lockfile (`uv lock --refresh`) to replace the cached
+file URLs without modifying the selected versions.
+
+
+# Permissions
+Source: https://docs.pyx.dev/permissions
+
+
+
+You can view and manage permissions for both
+[team members](https://app.pyx.dev/team/users) and
+[API keys](https://app.pyx.dev/team/keys) in the pyx dashboard.
+
+pyx supports the following roles:
+
+* **Read**: Read-only access to the team's resources.
+  * Ability to query package indexes.
+  * Ability to install packages from any index in the team's workspace.
+  * Ability to create **Read** API keys.
+  * Ability to delete their own API keys.
+  * Ability to view team members (including their roles).
+  * Ability to view team usage metrics.
+* **Write**: Read-write access to the team's resources.
+  * All permissions granted by **Read**.
+  * Ability to publish packages to the team's private indexes.
+  * Ability to create **Write** API keys.
+* **Admin**: Full access to the team's resources, including managing team
+  members.
+  * All permissions granted by **Write**.
+  * Ability to create **Admin** API keys.
+  * Ability to invite and remove team members, and manage their roles.
+  * Ability to modify the permission level of any API key.
+  * Ability to delete API keys created by any team member.
+  * Ability to create and edit [custom views](views.mdx).
+
+These roles apply to both team members and API keys.
+
+By default, invited team members are granted the **Read** role. Roles can be
+modified in the [pyx dashboard](https://app.pyx.dev/team/users) after a given
+user has accepted their invitation.
+
+
+# Pricing
+Source: https://docs.pyx.dev/pricing
+
+
+
+pyx leverages a usage-based pricing model designed to scale with your team. Each
+plan includes a set amount of storage and bandwidth, with overages billed as
+your usage grows. This keeps pricing predictable for small teams while remaining
+flexible for organizations operating at scale.
+
+## How we charge
+
+Every workspace starts on a base plan (**Start**, **Pro**, or **Enterprise**)
+which determines your included limits and available features.
+
+You’ll pay a fixed monthly price for your base plan, plus any usage that exceeds
+your plan's included storage or bandwidth. Overage fees are not intended to
+penalize — any usage above the plan allocation is billed at the same or lower
+rate as your plan’s standard rate.
+
+## Plans
+
+**pyx Start:** For small teams looking to securely manage private Python
+packages.
+
+* \$90/month, with 25GB bandwidth and 5GB storage included. Overage usage is
+  charged at \$3/GB.
+* Includes core registry functionality, access to the Astral PyPI mirror and GPU
+  Index, and basic team controls.
+
+**pyx Pro:** For growing teams who need more control.
+
+* \$700/month, with 250GB bandwidth and 100GB storage included. Overage usage is
+  charged at \$1.5/GB.
+* Includes everything in the Start plan plus advanced functionality, like
+  SAML-based SSO with directory import, priority support, audit logging, and
+  arbitrary index proxying.
+
+**pyx Enterprise:** For organizations operating at scale.
+
+* Custom pricing plans and MSA.
+* Includes everything in the Pro plan plus custom deployment options, migration
+  and implementation support, uptime SLAs, and more.
+
+Full [pricing](https://app.pyx.dev/pricing) and
+[usage](https://docs.pyx.dev/usage) details are available directly in your pyx
+dashboard.
+
+## Why we charge this way
+
+Our pricing reflects the infrastructure and support needed to deliver a
+high-performance, secure, and scalable Python registry.
+
+* **Usage-based fairness:** You pay for the resources you actually consume,
+  instead of per-seat where consumption levels can vary.
+* **Predictable scaling:** Start small and expand naturally as your team and
+  workloads grow.
+* **Infrastructure alignment:** Costs are tied directly to real storage,
+  bandwidth, and GPU compute usage.
+
+Early-stage startups may be eligible for discounted startup pricing rates.
+[Contact our team](/contact) to learn more.
+
+## Terminology
+
+**Base plan:** Covers included storage, bandwidth, and access to core product
+features. Billed monthly.
+
+**Storage:** Based on total package data stored in pyx, rounded up to the
+nearest GB (where 1 GB is equivalent to 1000^3 bytes).
+
+**Bandwidth:** Based on total bandwidth consumed by your team, rounded up to the
+nearest GB (where 1 GB is equivalent to 1000^3 bytes). Includes consumption of
+private packages, packages from the Astral-hosted
+[PyPI mirror](https://docs.pyx.dev/mirroring#mirroring), and packages from the
+Astral [GPU Index](https://docs.pyx.dev/gpu). Does not include consumption from
+the [PyPI proxy](https://docs.pyx.dev/mirroring#proxying).
+
+**Overages:** When your usage goes beyond plan limits, additional usage is
+billed per GB at your plan’s overage rate. Overage charges will appear on your
+next monthly bill.
+
+
+# Privacy Policy
+Source: https://docs.pyx.dev/privacy
+
+
+
+
+
+# Publishing packages
+Source: https://docs.pyx.dev/publishing
+
+
+
+You can publish packages to your team's dedicated private registry on pyx.
+
+There are two main ways to publish packages to pyx:
+
+1. With an [authenticated](./authentication) client. This approach is
+   recommended for teams that publish packages from development machines, or
+   that are using CI/CD systems that do not (yet) support
+   [Trusted Publishing](#trusted-publishing).
+2. With [Trusted Publishing](#trusted-publishing). This approach is recommended
+   for teams that publish packages from GitHub Actions and other supported CI/CD
+   systems.
+
+## Configure your publishing registry
+
+Regardless of your publishing method, we recommend setting your registry's
+`publish-url` in your `pyproject.toml` to avoid needing to specify URLs on the
+command line.
+
+For example, if your team is called `acme`, you can configure publishing to the
+`acme/main` registry with:
+
+```toml pyproject.toml highlight={2,4} icon="square-code" theme={null}
+[[tool.uv.index]]
+name = "main"
+url = "https://api.pyx.dev/simple/acme/main"
+publish-url = "https://api.pyx.dev/v1/upload/acme/main"
+```
+
+The `main` registry is created by default during onboarding, but you can always
+[create additional registries](https://app.pyx.dev/registries) for your team.
+
+## Publishing with an authenticated client
+
+Once [authenticated](./authentication), you can publish packages to your team's
+dedicated private registry.
+
+For example, if you configured the `acme/main` registry as `main` (like above),
+you can publish a package with:
+
+```shell theme={null}
+# 'main' is the name of the registry you configured above
+uv publish /path/to/pyarrow-19.0.1.tar.gz --index=main
+```
+
+Alternatively, you can specify the `--publish-url` directly:
+
+```shell theme={null}
+uv publish /path/to/pyarrow-19.0.1.tar.gz --publish-url https://api.pyx.dev/v1/upload/acme/main
+```
+
+Publishing requires write access; access controls can be configured in the
+[pyx dashboard](https://app.pyx.dev/team/users).
+
+<Note>
+  Use `uv publish --dry-run` to validate your distribution prior to writing to
+  the registry.
+</Note>
+
+Upon completion, you can install the published package with, e.g.:
+
+```shell theme={null}
+uv pip install pyarrow --index https://api.pyx.dev/simple/acme/main
+```
+
+You can browse uploaded packages in the [pyx dashboard](https://app.pyx.dev), or
+by querying the Simple API:
+
+```shell theme={null}
+export PYX_AUTH_TOKEN=$(uv auth token pyx.dev)
+curl https://api.pyx.dev/simple/acme/main/pyarrow --header "Authorization: Bearer $PYX_TOKEN"
+```
+
+Or visit the Simple API URLs directly in your browser after logging in to the
+[pyx dashboard](https://app.pyx.dev).
+
+## Trusted Publishing
+
+<Note>
+  Trusted Publishing is currently in preview. All organizations have access to
+  it, but you may encounter bugs or missing features. If you have feedback,
+  please [get in touch](/contact).
+</Note>
+
+<Tip>
+  If you're using Trusted Publishing to publish, you may also want to use
+  Trusted Access to provide tokenless read-only access to your packages from
+  CI/CD systems. See [Authentication - Trusted
+  Access](/authentication#trusted-access) for details.
+</Tip>
+
+**Trusted Publishing** is an authentication method that uses
+[OpenID Connect](https://openid.net/connect/) to allow CI/CD systems to upload
+to package indices (in this case pyx) without needing to manage long-lived API
+tokens.
+
+In other words, with Trusted Publishing, there's no need to add or persist pyx
+credentials in GitHub Actions or other supported CI/CD providers.
+
+Trusted Publishing comes with usability and security benefits:
+
+* **Usability**: with Trusted Publishing, there's no need to create and
+  provision API tokens on your CI/CD system. The CI/CD system can authenticate
+  directly to pyx.
+* **Security**: Trusted Publishing uses short-lived credentials that are
+  minimally scoped (down to the exact set of packages configured for
+  publishing). These qualities reduce the blast radius of a compromised
+  credential.
+
+For additional information on Trusted Publishing, see the
+[PyPI documentation](https://docs.pypi.org/trusted-publishers/) and the
+OpenSSF's
+[Trusted Publishers for All Package Repositories](https://repos.openssf.org/trusted-publishers-for-all-package-repositories.html).
+
+### Supported Trusted Publishing providers
+
+At the moment, pyx supports Trusted Publishing with the following CI/CD
+providers:
+
+* [GitHub Actions](https://github.com/features/actions)
+* [BuildKite](https://buildkite.com/home/) (in closed beta)
+* [GitLab CI/CD](https://docs.gitlab.com/ee/ci/) (in open beta)
+
+<Note>
+  At the moment, support for these providers is limited to their hosted
+  offerings (e.g., `github.com`). Support for self-hosted instances is not yet
+  available.
+</Note>
+
+### Enrolling a Trusted Publisher
+
+You can enroll a Trusted Publisher against one or more of your team's packages
+(or packages that you'd like created) in the in the
+[pyx dashboard](https://app.pyx.dev) under
+[Team > Trusted Publishers](https://app.pyx.dev/team/publishing).
+
+<Note>
+  At the moment, only team administrators can enroll Trusted Publishers.
+</Note>
+
+To add a Trusted Publisher, click the "Create Publisher" button and select the
+projects you want to allow the publisher to upload to. Then, select the provider
+you want to use and complete the steps for that provider.
+
+<Tip>
+  Unlike PyPI, pyx does not require a special "pending" publisher state: you can
+  associate nonexistent packages with a Trusted Publisher, and pyx will create
+  them automatically when the publisher first uploads a distribution to that
+  package.
+</Tip>
+
+<Tabs>
+  <Tab title="GitHub Actions" icon="github">
+    A GitHub Actions Trusted Publisher has two mandatory components:
+
+    * The **Repository** is the `owner/repo` slug on GitHub
+      from which you'll be publishing.
+    * The **Workflow** is the *filename* of the GitHub Actions workflow
+      that will be publishing. This should be the base filename, e.g.,
+      `publish.yml` (not `.github/workflows/publish.yml`).
+
+    In addition, there are optional constraints you can add to your
+    publisher:
+
+    * The **Environment** is an *optional* name of the
+      [GitHub Actions environment](https://docs.github.com/en/actions/deployment/targeting-different-environments/using-environments-for-deployment)
+      that will be used for publishing. This environment must be configured
+      in the GitHub repository settings and must be used in the workflow
+      via `environment: <name>`.
+
+      <Tip>
+        Specifying an environment is optional, but recommended: environments
+        enable you to enforce additional protections, like required reviewers
+        and tag protection rules on your publishing workflow.
+      </Tip>
+
+    * The **Subject pattern** is an *optional*
+      [fnmatch](https://docs.python.org/3/library/fnmatch.html)
+      pattern that the `sub` claim in the GitHub OIDC token must match.
+      See GitHub's [example subject claims](https://docs.github.com/en/actions/reference/security/oidc#example-subject-claims)
+      for details.
+
+      <Tip>
+        Specifying a subject pattern is optional, but may be useful
+        for enforcing publishing controls beyond those provided by
+        an environment's protection rules.
+
+        For example, you may wish to
+        [customize the subject claim](https://docs.github.com/en/actions/reference/security/oidc#customizing-the-token-claims)
+        to include the `job_workflow_ref`, and then use a subject pattern
+        that matches a specific reusable workflow.
+      </Tip>
+  </Tab>
+
+  <Tab title="BuildKite" icon="https://mintcdn.com/astral/_T7Zjz2ZqypN8m3Y/assets/buildkite-icon.svg?fit=max&auto=format&n=_T7Zjz2ZqypN8m3Y&q=85&s=ab1b3d9908eb94cbbc17c59cf62b0e03">
+    <Note>
+      BuildKite Trusted Publishing is currently in beta. If you'd like to
+      participate in the beta, please [get in touch](/contact).
+    </Note>
+
+    A BuildKite Trusted Publisher has two mandatory components:
+
+    * The **Organization** is the slug of the BuildKite organization
+      from which you'll be publishing. This must match the `organization_slug`
+      claim in the BuildKite OIDC token.
+
+    * The **Pipeline** is the *slug* of the BuildKite pipeline
+      that will be publishing.
+      This must match the `pipeline_slug` claim in the BuildKite OIDC token.
+
+    In addition, you can *optionally* specify the **Subject pattern**, which is an
+    [fnmatch](https://docs.python.org/3/library/fnmatch.html) pattern that must
+    match the `sub` claim in the BuildKite OIDC token.
+  </Tab>
+
+  <Tab title="GitLab CI/CD" icon="gitlab">
+    A GitLab CI/CD Trusted Publisher has two mandatory components:
+
+    * The **Repository** is the `namespace/project` slug on GitLab
+      from which you'll be publishing. This slug can include groups and
+      subgroups, e.g., `acme/anvils/my-project`.
+
+    * The **Workflow** is the *filename* of the GitLab CI/CD
+      pipeline configuration file that will be publishing. For most users
+      this will be `.gitlab-ci.yml`, but may be a relative path to your
+      pipeline configuration file if you're using
+      [a custom location](https://docs.gitlab.com/ci/pipelines/settings/#specify-a-custom-cicd-configuration-file).
+
+    In addition, there is an optional constraint you can add to your
+    publisher:
+
+    * The **Environment** is the *optional* name of the
+      [GitLab environment](https://docs.gitlab.com/ee/ci/environments/)
+      that will be used for publishing. This environment must be configured
+      in the GitLab repository settings and must be used in the pipeline
+      via `environment: <name>`.
+
+    * The **Subject pattern** is an *optional*
+      [fnmatch](https://docs.python.org/3/library/fnmatch.html)
+      pattern that the `sub` claim in the GitLab OIDC token must match.
+      See GitLab's [example token payload](https://docs.gitlab.com/ci/secrets/id_token_authentication/#token-payload)
+      for details.
+  </Tab>
+</Tabs>
+
+### Publishing with a Trusted Publisher
+
+Once you've [enrolled](#enrolling-a-trusted-publisher) a Trusted Publisher
+against one or more packages, you can publish to pyx with it.
+
+Trusted Publishing to pyx is built directly into uv as of v0.9.27. To use it,
+all you need to do is ensure that your CI/CD environment exposes the proper OIDC
+token.
+
+<Tabs>
+  <Tab title="GitHub Actions" icon="github">
+    <Note>
+      For versions of uv prior to v0.9.27, you can use
+      [astral-sh/pyx-auth-action](https://github.com/astral-sh/pyx-auth-action)
+      to authenticate with pyx via Trusted Publishing. See the action's
+      documentation for details.
+    </Note>
+
+    <Tip>
+      For isolation reasons, we **strongly recommend** that you perform
+      your distribution build in a *separate* job that your publishing job
+      depends on. This ensures that your build environment does not have
+      access to the short-lived credentials used for publishing.
+    </Tip>
+
+    ```yaml publish.yml icon="square-code" theme={null}
+    jobs:
+      build:
+        runs-on: ubuntu-latest
+        permissions:
+          contents: read # for actions/checkout in private repos
+
+        steps:
+          - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+            with:
+              persist-credentials: false
+
+          - name: Set up uv
+            uses: astral-sh/setup-uv@2ddd2b9cb38ad8efd50337e8ab201519a34c9f24 # v7.1.1
+            with:
+              version: ">=0.9.27"
+
+          - name: Build distributions
+            run: uv build
+
+          - name: Upload distributions
+            uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+            with:
+              name: dists
+              path: dist/
+              if-no-files-found: error
+
+      pyx-publish:
+        runs-on: ubuntu-latest
+        permissions:
+          id-token: write # for Trusted Publishing to pyx
+
+        # (Optional) Set the environment to match the environment defined in pyx.
+        environment: pyx.dev
+
+        steps:
+          - name: Download distributions
+            uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+            with:
+              name: dists
+              path: dist/
+
+          # 'main' is the name of the registry you configured above
+          - run: |
+              uv publish --index=main --trusted-publishing=always
+    ```
+  </Tab>
+
+  <Tab title="BuildKite" icon="https://mintcdn.com/astral/_T7Zjz2ZqypN8m3Y/assets/buildkite-icon.svg?fit=max&auto=format&n=_T7Zjz2ZqypN8m3Y&q=85&s=ab1b3d9908eb94cbbc17c59cf62b0e03">
+    <Tip>
+      Versions of uv prior to v0.9.27 do not directly support Trusted Publishing
+      to pyx with BuildKite. See the [Manual integration](#manual-integration)
+      section.
+    </Tip>
+
+    ```yaml pipeline.yml icon="square-code" theme={null}
+    steps:
+      - label: ":python: Publish to pyx"
+        # 'main' is the name of the registry you configured above
+        command: uv publish --index=main --trusted-publishing=always
+        plugins:
+          - docker:
+              image: ghcr.io/astral-sh/uv:python3.14-bookworm-slim
+              # Without these options, Buildkite's Docker plugin does not
+              # propagate the agent (which supplies the OIDC token) into the container.
+              propagate-environment: true
+              mount-buildkite-agent: true
+    ```
+  </Tab>
+
+  <Tab title="GitLab CI/CD" icon="gitlab">
+    <Tip>
+      Versions of uv prior to v0.9.27 do not directly support Trusted Publishing
+      to pyx with GitLab CI/CD. See the [Manual integration](#manual-integration)
+      section.
+    </Tip>
+
+    ```yaml .gitlab-ci.yml icon="square-code" theme={null}
+    stages:
+      - build
+      - publish
+
+    pyx-build:
+      stage: build
+      image: ghcr.io/astral-sh/uv:python3.14-bookworm-slim
+      script:
+        - uv build
+      artifacts:
+        paths:
+          - dist/
+
+    pyx-publish:
+      stage: publish
+      image: ghcr.io/astral-sh/uv:python3.14-bookworm-slim
+      script:
+        # 'main' is the name of the registry you configured above
+        - uv publish --index=main --trusted-publishing=always
+      environment: pyx.dev
+    ```
+  </Tab>
+
+  <Tab title="Manual integration" icon="code">
+    <Warning>
+      You **do not need** to perform a manual integration if you're using
+      uv v0.9.27 or newer, as Trusted Publishing to pyx is built directly into uv.
+    </Warning>
+
+    If you're using uv prior to v0.9.27 (or another client that does not
+    directly support Trusted Publishing to pyx, like twine), you can still use Trusted
+    Publishing by obtaining an OIDC token from your CI/CD provider and
+    exchanging it for a pyx access token.
+
+    <Steps>
+      <Step title="Obtain the OIDC audience">
+        Obtain the OIDC audience for pyx:
+
+        ```shell theme={null}
+        curl --silent "https://api.pyx.dev/v1/trusted-publishing/audience" \
+          | jq -r .audience
+        ```
+      </Step>
+
+      <Step title="Obtain an OIDC token from your CI/CD provider">
+        Use the audience obtained in the previous step to get an OIDC token
+        from your CI/CD provider.
+
+        Every CI/CD provider has a different method for obtaining an OIDC token;
+        refer to your provider's documentation for detail. For example:
+
+        * [GitHub Actions: Methods for requesting the OIDC token](https://docs.github.com/en/actions/reference/security/oidc#methods-for-requesting-the-oidc-token)
+        * [Buildkite: `buildkite-agent oidc`](https://buildkite.com/docs/agent/v3/cli/reference/oidc)
+        * [GitLab CI/CD: Configure ID tokens in a CI/CD job](https://docs.gitlab.com/ci/secrets/id_token_authentication/#configure-id-tokens-in-a-cicd-job)
+
+        You can use the [id](https://pypi.org/p/id) to automate this for many
+        providers:
+
+        ```shell theme={null}
+        # ${audience} is the audience obtained in the previous step.
+        uvx --from=id python -m id "${audience}"
+        ```
+
+        <Tip>
+          If your CI/CD provider supports secret masking, we recommend
+          enabling it for the OIDC token to avoid leaking it in logs.
+
+          For example, for GitHub Actions:
+
+          ```shell theme={null}
+          echo "::add-mask::${oidc_token}"
+          ```
+        </Tip>
+      </Step>
+
+      <Step title="Exchange the OIDC token for a pyx access token">
+        Once you have the OIDC token from your CI/CD provider, exchange it
+        for a pyx access token:
+
+        ```shell theme={null}
+        oidc_token="..." # Step 2
+
+        # acme/main is your workspace/registry on pyx
+        resp=$(
+          curl --silent -X POST \
+            "https://api.pyx.dev/v1/trusted-publishing/acme/main/mint-token" \
+            -d "{\"token\": \"${oidc_token}\"}"
+        )
+        api_token=$(jq -r '.token' <<< "${resp}")
+        ```
+      </Step>
+
+      <Step title="Publish to pyx">
+        Finally, use the obtained pyx access token to publish your
+        distributions:
+
+        ```shell theme={null}
+        # 'main' is the name of the registry you configured above
+        UV_PUBLISH_TOKEN="${api_token}" uv publish --index=main
+        ```
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## Private classifiers
+
+pyx supports *private [classifiers](https://pypi.org/classifiers/)*, which you
+can use to prevent packages from being accidentally published to PyPI (or
+another index) instead of pyx.
+
+Private classifiers come in two forms:
+
+1. `Private :: pyx` allows publishing anywhere on pyx (but only to pyx).
+2. `Private :: pyx :: <team>` restricts publishing to a specific
+   [team](/concepts#teams). For example, `Private :: pyx :: acme` allows
+   publishing only to the `acme` team's registries.
+
+To use private classifiers, add them next to your other classifiers in your
+`pyproject.toml`. For example:
+
+```toml theme={null}
+[project]
+name = "top-secret"
+version = "0.1.0"
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Private :: pyx :: acme",
+]
+```
+
+<Note>
+  Like PyPI, pyx will reject packages that use the `Private :: Do Not Upload`
+  classifier. Additionally, like PyPI, pyx will reject any `Private ::`
+  classifiers not recognized by the rules above.
+</Note>
+
+## Twine support
+
+pyx supports publishing from non-uv clients, like
+[`twine`](https://twine.readthedocs.io/en/stable/). To publish with `twine`,
+point the `twine` client to the pyx index, and authenticate via
+`uv auth token pyx.dev`:
+
+```shell theme={null}
+export TWINE_REPOSITORY_URL=https://api.pyx.dev/v1/upload/acme/main
+export TWINE_USERNAME=__token__
+export TWINE_PASSWORD=$(uv auth token pyx.dev)
+twine upload /path/to/pyarrow-19.0.1.tar.gz
+```
+
+Or, on the command line:
+
+```shell theme={null}
+twine upload /path/to/pyarrow-19.0.1.tar.gz \
+  --repository-url https://api.pyx.dev/v1/upload/acme/main \
+  --username __token__ \
+  --password $(uv auth token pyx.dev)
+```
+
+
+# Static IP addresses
+Source: https://docs.pyx.dev/static-ips
+
+
+
+pyx supports static IP addresses for customers who need to allowlist IP
+addresses in their firewall configurations. This feature uses Anycast routing to
+provide a stable set of IP addresses that can be used to access pyx services.
+
+<Note>
+  Static IP support must be enabled for your organization. Please [contact
+  us](/contact) to enable this feature.
+</Note>
+
+## When to use static IPs
+
+Static IPs are useful for machines running in a network-isolated environment
+that want to access pyx. With this feature enabled, you can allowlist a fixed
+set of pyx IP addresses in your firewall configurations.
+
+## IP addresses to allowlist
+
+Once static IP support is enabled for your organization, you'll need to
+allowlist the following IP addresses in your firewall:
+
+```text title="IPv4 addresses" expandable theme={null}
+3.163.252.163
+3.163.251.163
+3.163.250.163
+3.163.249.163
+3.163.248.163
+3.163.247.163
+3.163.246.163
+3.163.245.163
+3.163.244.163
+3.163.243.163
+3.163.242.163
+3.163.241.163
+3.163.240.163
+3.163.239.163
+3.163.238.163
+3.163.237.163
+3.163.236.163
+3.163.235.163
+3.163.234.163
+3.163.233.163
+3.163.232.163
+```
+
+```text title="IPv6 addresses" expandable theme={null}
+2600:9000:2714:0:a100:0:4:9d02
+2600:9000:2713:0:a100:0:4:9d02
+2600:9000:2712:0:a100:0:4:9d02
+2600:9000:2711:0:a100:0:4:9d02
+2600:9000:2710:0:a100:0:4:9d02
+2600:9000:270f:0:a100:0:4:9d02
+2600:9000:270e:0:a100:0:4:9d02
+2600:9000:270d:0:a100:0:4:9d02
+2600:9000:270c:0:a100:0:4:9d02
+2600:9000:270b:0:a100:0:4:9d02
+2600:9000:270a:0:a100:0:4:9d02
+2600:9000:2709:0:a100:0:4:9d02
+2600:9000:2708:0:a100:0:4:9d02
+2600:9000:2707:0:a100:0:4:9d02
+2600:9000:2706:0:a100:0:4:9d02
+2600:9000:2705:0:a100:0:4:9d02
+2600:9000:2704:0:a100:0:4:9d02
+2600:9000:2703:0:a100:0:4:9d02
+2600:9000:2702:0:a100:0:4:9d02
+2600:9000:2701:0:a100:0:4:9d02
+2600:9000:2700:0:a100:0:4:9d02
+```
+
+These addresses serve content for the following static domains:
+
+* `api-static.pyx.dev`
+* `files-static.astralhosted.com`
+* `views-static.astralhosted.com`
+* `conda-static.astralhosted.com`
+
+## Configuration
+
+When using static IPs, you must configure uv to use API key authentication and
+the static API endpoint.
+
+### Authentication
+
+Static IP access requires API key authentication. You cannot use OAuth-based
+authentication (`uv auth login`) with static IPs.
+
+Create an API key in the [pyx dashboard](https://app.pyx.dev) and set it as an
+environment variable:
+
+```shell theme={null}
+export PYX_API_KEY=sk-pyx-...
+```
+
+See [Authentication](/authentication) for more ways of authenticating with pyx.
+
+### API URL configuration
+
+Configure uv to use the static API endpoint:
+
+```shell theme={null}
+export PYX_API_URL=https://api-static.pyx.dev
+```
+
+### Installing packages
+
+With the static API URL configured, you can install packages using the static
+endpoint:
+
+```shell theme={null}
+uv pip install fastapi --index https://api-static.pyx.dev/simple/pypi
+```
+
+For example, to install from the PyPI proxy:
+
+```shell theme={null}
+uv pip install fastapi --index https://api-static.pyx.dev/simple/public/pypi
+```
+
+Or configure the index in your `pyproject.toml`:
+
+```toml theme={null}
+[[tool.uv.index]]
+name = "pypi"
+url = "https://api-static.pyx.dev/simple/public/pypi"
+```
+
+### Publishing packages
+
+When publishing packages via the static interface, use the static upload
+endpoint:
+
+```shell theme={null}
+uv publish --publish-url https://api-static.pyx.dev/v1/upload/acme/main
+```
+
+## Limitations
+
+The following limitations apply to the static IP feature:
+
+### Proxied public packages
+
+If [mirroring](/mirroring) is not enabled, packages from public sources will
+still be served from the upstream source (e.g., PyPI) instead of pyx. If your
+environment does not allow access to these sources, consider
+[turning on mirroring](/mirroring#toggling-delivery-modes) via the
+[Settings tab](https://app.pyx.dev/team/settings).
+
+### Performance considerations
+
+Due to the Anycast routing architecture, static IPs have higher latency compared
+to the standard dynamic IP-backed domains. You should expect package resolution
+to be approximately 30% slower, depending on the number of packages being
+resolved. Install and upload performance are effectively unchanged.
+
+### Dashboard access
+
+The [pyx dashboard](https://app.pyx.dev) is not currently available with static
+IPs. You can still use it from machines that are not behind a network-isolated
+firewall.
+
+## Getting help
+
+If you need assistance with static IP configuration or have questions about this
+feature, please [contact us](/contact).
+
+
+# Terms & Conditions
+Source: https://docs.pyx.dev/terms
+
+
+
+
+
+# Usage
+Source: https://docs.pyx.dev/usage
+
+
+
+You can view your team's usage metrics in the
+[pyx dashboard](https://app.pyx.dev/team/usage), which exposes the following:
+
+* **Storage**: Total storage used by your team's packages, by day, in gigabytes
+  (GB). Storage is computed as the sum of the size of all packages uploaded to
+  your team's private indexes; the read-only `public` index and `astral-sh`
+  indexes are not included.
+* **GPU bandwidth**: Total bandwidth used across your team for GPU indexes, by
+  day and cumulative, in gigabytes (GB).
+* **Generic bandwidth**: Total bandwidth used across your team for non-GPU
+  indexes, by day and cumulative, in gigabytes (GB).
+
+Usage metrics are reported in gigabytes (GB), where 1 GB is equivalent to 1000^3
+bytes.
+
+
+# Custom views
+Source: https://docs.pyx.dev/views
+
+
+
+In pyx, you can create custom "views" on public and private package indexes. A
+view can be thought of as a filtered combination of one or more indexes, exposed
+as a single index URL.
+
+For example, while the `public/pypi` index includes all packages from PyPI, in
+pyx, you can create your own index URLs that represent filtered subsets of PyPI,
+such as:
+
+* A view of all PyPI packages uploaded prior to a given date, i.e., a snapshot
+  of PyPI at a given point in time (`package.upload_time <= "2025-01-01"`)
+* A view of all PyPI packages that are at least a week old, to guard against
+  malicious packages (`package.age_days >= 7`)
+* A view of all PyPI packages with at least 1,000 monthly downloads
+  (`package.pypi_downloads_30_days >= 1000`)
+* A view of all PyPI packages with no critical vulnerabilities
+  (`package.cve_max_score < 9.0`)
+
+View filters are expressed in a query language based on a subset of Python. For
+example, to filter PyPI packages to only include those uploaded prior to a given
+date, you can use the following filter:
+
+```python theme={null}
+package.upload_time <= "2025-01-01"
+```
+
+The filter language exposes the following fields:
+
+* **`package.name`**: Package name (e.g., `fastapi`)
+* **`package.upload_time`**: Package upload time (e.g., `2025-05-01` or
+  `2025-05-01T12:00:00`)
+* **`package.age_days`**: Package age in days (e.g., `7`)
+* **`release.version`**: Release version (e.g., `0.100.0`)
+* **`release.upload_time`**: Release upload time (e.g., `2025-06-01` or
+  `2025-06-01T18:00:00`)
+* **`release.age_days`**: Release age in days (e.g., `7`)
+* **`file.name`**: File name (e.g., `fastapi-0.100.0-py3-none-any.whl`)
+* **`file.upload_time`**: File upload time (e.g., `2025-06-01` or
+  `2025-06-01T18:00:00`)
+* **`file.age_days`**: File age in days (e.g., `7`)
+* **`package.pypi_downloads_30_days`**: 30-day downloads (e.g., `1000`)
+* **`package.pypi_downloads_7_days`**: 7-day downloads (e.g., `100`)
+* **`package.cve_max_score`**: Max CVE score (e.g., `9.0`)
+* **`release.cve_max_score`**: Release CVE score (e.g., `9.0`)
+
+Conditions can be combined using logical operators, as in Python:
+
+```python theme={null}
+package.upload_time <= "2025-01-01" and package.pypi_downloads_30_days >= 1000
+```
+
+For example, to filter out a specific package (like `setuptools`) from a view,
+you can use the following filter:
+
+```python theme={null}
+package.name != "setuptools"
+```
+
+Similarly, to filter out a specific *version* of a package (like
+`setuptools==69.0.0`), you can use the following filter:
+
+```python theme={null}
+not (package.name == "setuptools" and release.version == "69.0.0")
+```
+
+You can also create views that combine multiple indexes. For example, a single
+view can pull in packages from your own private index if they exist, and falls
+back to PyPI if they don't.
+
+Views are exposed using the same index URL scheme. For example, if your team is
+`acme`, and you create a `dev` view, you can install packages from the view
+with:
+
+```shell theme={null}
+uv pip install fastapi --index https://api.pyx.dev/simple/acme/dev
+```
+
+To create a view, navigate to the [Views tab](https://app.pyx.dev/views) in the
+pyx dashboard.
+
+

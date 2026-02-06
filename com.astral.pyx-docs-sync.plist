@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.astral.pyx-docs-sync</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/michaelkatz/Desktop/pyx/docs-mirror/sync_docs.sh</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <array>
+        <dict>
+            <key>Hour</key>
+            <integer>7</integer>
+            <key>Minute</key>
+            <integer>0</integer>
+        </dict>
+        <dict>
+            <key>Hour</key>
+            <integer>19</integer>
+            <key>Minute</key>
+            <integer>0</integer>
+        </dict>
+    </array>
+    <key>StandardOutPath</key>
+    <string>/Users/michaelkatz/Desktop/pyx/docs-mirror/sync.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/michaelkatz/Desktop/pyx/docs-mirror/sync.log</string>
+    <key>RunAtLoad</key>
+    <false/>
+</dict>
+</plist>
